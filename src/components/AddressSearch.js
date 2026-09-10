@@ -18,6 +18,7 @@ export default function AddressSearch({ variant = "hero", autoFocus = false }) {
   const site = searchParams.get("site");
   const preAdr = searchParams.get("preAdr");
   const aerial = searchParams.get("aerial");
+  const embed = searchParams.get("embed");
 
   const [query, setQuery] = useState(preAdr || "");
   const [results, setResults] = useState([]);
@@ -86,6 +87,9 @@ export default function AddressSearch({ variant = "hero", autoFocus = false }) {
     // Søker brukeren på en ny adresse inne i iframen, skal innstillingen
     // følge med — ellers slår flyfotoet seg på igjen ved første søk.
     if (aerial) params.set("aerial", aerial);
+    // Uten denne mistes flagget når man søker på ny adresse inne i iframen, og
+    // skjemaet faller tilbake til offentlig oppførsel midt i dashboard-flyten.
+    if (embed) params.set("embed", embed);
 
     router.push(`/map?${params.toString()}`);
   };

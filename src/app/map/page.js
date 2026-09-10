@@ -52,6 +52,20 @@ export default function MapPage() {
   // standardinstallatøren — ikke bare prisoppslaget. Med `null` videre i
   // appen sto prisen på 0 og lead-innsendingen krasjet på `site.toLowerCase()`.
   const site = searchParams.get("site") || DEFAULT_SITE;
+  /* Dashboardet embedder pvmap og trenger egen oppførsel i skjemaet: ingen
+     validering, og «be om tilbud» sender data tilbake med postMessage i stedet
+     for å opprette lead og sende e-post.
+
+     Dette kan ikke utledes av `window.parent !== window` — pvmap ligger også i
+     iframe på installatørenes egne sider (derfor `window.top` i SendModal), og
+     der skal skjemaet oppføre seg normalt. Derfor et eksplisitt flagg.
+
+     `site === "solarinstallationdashboard"` var det gamle signalet. Den verdien
+     er ingen installatør, så prisoppslaget bommet. Den godtas fortsatt til
+     /leads/create er lagt om. */
+  const embedded =
+    searchParams.get("embed") === "dashboard" ||
+    site === "solarinstallationdashboard";
   const forceDraw = searchParams.get("draw") === "1";
 
   /* Googles flyfoto er på for vanlige besøk. Dashboardet embedder pvmap i en
@@ -1052,6 +1066,7 @@ export default function MapPage() {
             yearlyCost2={yearlyCost2}
             address={address}
             site={site}
+            embedded={embedded}
             desiredKWh={desiredKwh}
             coveragePercentage={coveragePercentage}
           />

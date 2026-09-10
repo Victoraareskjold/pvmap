@@ -18,6 +18,10 @@ export default function SendModal({
   address,
   toggleModal,
   site,
+  /* Satt av dashboardet (?embed=dashboard). Skjemaet valideres ikke, og
+     resultatet sendes tilbake med postMessage. `site` er installatøren også
+     her, så oppførselen kan ikke lenger utledes av den. */
+  embedded = false,
   desiredKWh,
   coveragePercentage,
 }) {
@@ -48,7 +52,7 @@ export default function SendModal({
     const utmCampaign =
       searchParams.get("utm_campaign") ?? getLocalStorage("utmCampaign") ?? "";
 
-    if (site !== "solarinstallationdashboard") {
+    if (!embedded) {
       if (checkedRoofData.length === 0) {
         alert("Velg minst 6 paneler!");
         setLoading(false);
@@ -97,7 +101,7 @@ export default function SendModal({
       .join("\n");
 
     try {
-      if (site === "solarinstallationdashboard") {
+      if (embedded) {
         window.parent.postMessage({ type: "PVMAP_DATA", payload }, "*");
         return;
       }
@@ -301,7 +305,7 @@ export default function SendModal({
       /* Dashboardet har sin egen tidlige exit i handleSend og har aldri gått
          gjennom nettleservalidering — den slås av der for å ikke endre en
          flyt som virker. */
-      noValidate={site === "solarinstallationdashboard"}
+      noValidate={embedded}
       className="card modal flex max-h-[90vh] w-[min(30rem,94vw)] flex-col overflow-hidden"
     >
       {/* Topp — blir stående mens resten scroller */}
