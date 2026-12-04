@@ -40,6 +40,9 @@ const DrawMap = dynamic(() => import("@/components/DrawMap"), { ssr: false });
  */
 const DEFAULT_SITE = "example";
 
+/** Det som avgjør PVGIS-svaret for en takflate (retning, helning, antall paneler). */
+const yieldKey = (r) => `${Math.round(r.direction)}:${r.angle < 5 ? 15 : Math.round(r.angle)}:${r.maxPanels}`;
+
 const nb = (n) => new Intl.NumberFormat("nb-NO").format(Math.round(n || 0));
 
 export default function MapPage() {
@@ -217,19 +220,22 @@ export default function MapPage() {
   /* ------------------------------------------------------------------
      2. Production per roof from PVGIS.
 
-        The efficiency lives in its own map rather than on the roof
-        objects: writing it back into `roofs` would retrigger this effect
-        on its own result. The key below is what actually changes the
-        answer — id, direction, pitch, capacity and panel wattage.
+        PVGIS gir produksjonen i forhold til installert effekt. Vi henter derfor
+        spesifikk produksjon (kWh per kWp) per takflate ÉN gang, uavhengig av
+        paneltype, og regner produksjonen lokalt:
+
+            produksjon = kWh/kWp × paneler × Wp / 1000
+
+        Fordeler:
+          - bytte av paneltype gir riktig ny produksjon med en gang, uten nye kall
+            (før ble alt hentet på nytt, og feilet et kall ble produksjonen 0)
+          - første innlasting trenger ikke vente på paneltabellen
+          - svar hurtiglagres per takflate, så andre endringer ikke henter alt på nytt
+          - mislykkede kall prøves på nytt, og få kall går samtidig (PVGIS begrenser)
   ------------------------------------------------------------------ */
+  const yieldCache = useRef(new Map());
   const pvgisKey = useMemo(
-    () =>
-      roofs
-        .map(
-          (r) =>
-            `${r.id}:${Math.round(r.direction)}:${Math.round(r.angle)}:${r.maxPanels}`,
-        )
-        .join("|"),
+    () => roofs.map((r) => `${r.id}=${yieldKey(r)}`).join("|"),
     [roofs],
   );
 
@@ -239,51 +245,72 @@ export default function MapPage() {
       return;
     }
     let cancelled = false;
-    // WATTAGE fra basen er fasiten; navneparsingen er bare en sikring hvis
-    // paneltabellen ennå ikke er lastet.
-    const watts =
-      panelTypes.find((p) => p.NAVN === panelType)?.WATTAGE ??
-      panelWatts(panelType);
+    const cache = yieldCache.current;
+    const cacheKey = (roof) => `${center.lat}:${center.lng}:${yieldKey(roof)}`;
 
-    const timer = setTimeout(async () => {
-      const list = roofsRef.current;
-      const result = {};
-
-      await Promise.all(
-        list.map(async (roof) => {
-          if (roof.maxPanels < MIN_PANELS) return;
-          // Flat roofs are mounted on tilted racks, so 0° would understate
-          // them — and PVGIS rejects a zero tilt anyway.
-          const tilt = roof.angle < 5 ? 15 : Math.round(roof.angle);
-          const url =
-            `/api/pvgis?lat=${center.lat}&lng=${center.lng}` +
-            `&panelCount=${roof.maxPanels}&panelWattage=${watts}` +
-            `&aspect=${pvgisAspect(roof.direction)}&angle=${tilt}`;
-          try {
-            const res = await fetch(url);
-            if (!res.ok) return;
+    const fetchYield = async (roof) => {
+      // Flate tak monteres på stativ, så 0° ville undervurdert dem – og PVGIS avviser 0.
+      const tilt = roof.angle < 5 ? 15 : Math.round(roof.angle);
+      // Referanseeffekt 1 kW per panel: peakpower = antall paneler. Tapet i ruten
+      // avhenger bare av antall paneler, så kWh/kWp blir det samme for alle paneltyper.
+      const url =
+        `/api/pvgis?lat=${center.lat}&lng=${center.lng}` +
+        `&panelCount=${roof.maxPanels}&panelWattage=1000` +
+        `&aspect=${pvgisAspect(roof.direction)}&angle=${tilt}`;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const res = await fetch(url);
+          if (res.ok) {
             const data = await res.json();
             const yearly = data?.outputs?.totals?.fixed?.E_y;
-            if (yearly) result[roof.id] = yearly / roof.maxPanels;
-          } catch {
-            /* roof keeps efficiency 0 and is shown as "beregner…" */
+            if (yearly > 0) return yearly / roof.maxPanels; // kWh per kWp
           }
-        }),
-      );
+        } catch {
+          /* prøv igjen */
+        }
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+      }
+      return null;
+    };
 
-      if (!cancelled) setEfficiency(result);
-    }, 400);
+    const timer = setTimeout(async () => {
+      const list = roofsRef.current.filter((r) => r.maxPanels >= MIN_PANELS);
+      const todo = list.filter((r) => !cache.has(cacheKey(r)));
+      // Vis det vi allerede har med én gang
+      const fromCache = () =>
+        Object.fromEntries(list.filter((r) => cache.has(cacheKey(r))).map((r) => [r.id, cache.get(cacheKey(r))]));
+      if (!cancelled) setEfficiency(fromCache());
+
+      // Maks tre samtidige kall
+      for (let i = 0; i < todo.length; i += 3) {
+        const batch = todo.slice(i, i + 3);
+        const values = await Promise.all(batch.map(fetchYield));
+        batch.forEach((roof, j) => values[j] != null && cache.set(cacheKey(roof), values[j]));
+        if (cancelled) return;
+        setEfficiency(fromCache());
+      }
+    }, 300);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [pvgisKey, panelType, panelTypes, center]);
+  }, [pvgisKey, center]);
+
+  // Wp for valgt paneltype. WATTAGE fra basen er fasiten; navnet er reserve.
+  const panelWp = useMemo(
+    () => Number(panelTypes.find((p) => p.NAVN === panelType)?.WATTAGE) || panelWatts(panelType),
+    [panelTypes, panelType],
+  );
 
   const viewRoofs = useMemo(
     () =>
-      roofs.map((r) => ({ ...r, efficiencyPerPanel: efficiency[r.id] ?? 0 })),
-    [roofs, efficiency],
+      roofs.map((r) => ({
+        ...r,
+        // kWh per panel for valgt paneltype (0 = beregnes ennå)
+        efficiencyPerPanel: efficiency[r.id] ? (efficiency[r.id] * panelWp) / 1000 : 0,
+      })),
+    [roofs, efficiency, panelWp],
   );
 
   // --- Totals -----------------------------------------------------------
@@ -307,6 +334,8 @@ export default function MapPage() {
     0,
   );
   const potentialSaving = yearlyProd * elPrice;
+  // Noen avhukede flater venter fortsatt på PVGIS: vis «beregner» i stedet for 0.
+  const productionPending = activeRoofs.some((r) => !r.efficiencyPerPanel);
 
   const checkedRoofData = useMemo(
     () =>
@@ -990,7 +1019,9 @@ export default function MapPage() {
                   <Hint id="prod" /> Årlig produksjon
                 </span>
                 <b className="text-right">
-                  {nb(yearlyProd * 0.95)}–{nb(yearlyProd * 1.05)} kWh
+                  {productionPending && yearlyProd === 0
+                    ? "Beregner …"
+                    : `${nb(yearlyProd * 0.95)}–${nb(yearlyProd * 1.05)} kWh`}
                 </b>
               </div>
 
@@ -998,7 +1029,7 @@ export default function MapPage() {
                 <span className="flex items-center gap-2 text-sm">
                   <Hint id="saving" /> Årlig besparelse
                 </span>
-                <b>{nb(potentialSaving)} kr</b>
+                <b>{productionPending && yearlyProd === 0 ? "Beregner …" : `${nb(potentialSaving)} kr`}</b>
               </div>
 
               <div className="flex items-center justify-between gap-2">

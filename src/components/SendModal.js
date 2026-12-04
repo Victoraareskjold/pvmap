@@ -6,6 +6,78 @@ import { useSearchParams } from "next/navigation";
 
 const nb = (n) => new Intl.NumberFormat("nb-NO").format(Math.round(n || 0));
 
+/** Kommentaren og kalkylen fra kartet, som tekst i leadet og i e-posten. */
+function mapSummary(p, roofs) {
+  const lines = [
+    ["Vil bli ringt", p.checked],
+    ["Taktype", p.selectedRoofType],
+    ["Paneltype", p.selectedPanelType],
+    ["Strømpris", p.selectedElPrice ? `${p.selectedElPrice} kr/kWh` : ""],
+    ["Antall paneler", p.totalPanels],
+    ["Årlig produksjon", typeof p.yearlyProd === "number" ? `${nb(p.yearlyProd)} kWh` : ""],
+    [
+      "Årlig kostnad over 30 år",
+      typeof p.yearlyCost === "number" && typeof p.yearlyCost2 === "number"
+        ? `${nb(p.yearlyCost)}–${nb(p.yearlyCost2)} kr`
+        : "",
+    ],
+    ["Ønsket produksjon", p.desiredKWh ? `${nb(p.desiredKWh)} kWh` : ""],
+    ["Dekningsgrad", p.coveragePercentage ? `${Math.round(p.coveragePercentage)} %` : ""],
+  ]
+    .filter(([, v]) => v !== "" && v != null)
+    .map(([k, v]) => `${k}: ${v}`);
+
+  return [
+    p.user_comment?.trim(),
+    "Fra solkartet:",
+    ...lines,
+    roofs ? `\nValgte takflater:\n${roofs}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** Ber nettsiden rundt iframen lagre leadet, og venter på svaret. */
+function submitViaParent(payload) {
+  const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  let target = "*";
+  try {
+    if (document.referrer) target = new URL(document.referrer).origin;
+  } catch {}
+
+  return new Promise((resolve, reject) => {
+    const fail = (msg) => {
+      cleanup();
+      const err = new Error(msg || "lead-result failed");
+      err.userMessage = msg;
+      reject(err);
+    };
+    const onMessage = (event) => {
+      const d = event.data;
+      if (event.source !== window.parent) return;
+      if (!d || d.source !== "pvwebsites" || d.type !== "lead-result") return;
+      if (d.requestId !== requestId) return;
+      if (d.ok) {
+        cleanup();
+        resolve();
+      } else fail(d.error);
+    };
+    const timer = setTimeout(
+      () => fail("Vi fikk ikke svar fra nettsiden. Prøv igjen, eller ring oss."),
+      20000,
+    );
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+    };
+    window.addEventListener("message", onMessage);
+    window.parent.postMessage(
+      { source: "pvmap", type: "submit-lead", requestId, payload },
+      target,
+    );
+  });
+}
+
 export default function SendModal({
   checkedRoofData,
   selectedElPrice,
@@ -26,6 +98,7 @@ export default function SendModal({
   coveragePercentage,
 }) {
   const searchParams = useSearchParams();
+  const leadsViaParent = !embedded && searchParams.get("leads") === "parent";
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -106,6 +179,26 @@ export default function SendModal({
         return;
       }
 
+      /* Nettsiden (pvwebsites) ber om dette med ?leads=parent. Da lagrer
+         nettsiden leadet via sin /api/leads/create og sender ett varsel på
+         e-post (Soleklart-oppsettet). Ingen EmailJS og ingen egen lagring
+         her, ellers blir det to e-poster og to leads. Nettsiden sender også
+         kunden til /takk. Samme mønster som ladekalkulatoren (pvdepot). */
+      if (leadsViaParent) {
+        await submitViaParent({
+          user_address: address,
+          user_name: name,
+          user_phone: phone,
+          user_email: email,
+          user_equipment: selectedEquipment,
+          user_comment: mapSummary(payload, checkedRoofDataFormatted),
+          gclid,
+          fbclid,
+          utmCampaign,
+        });
+        return;
+      }
+
       await fetch("/api/leads/create", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -122,7 +215,7 @@ export default function SendModal({
       window.top.location.href = `https://www.${site}.no/takk`;
     } catch (error) {
       console.error("❌ Feil ved sending:", error);
-      alert("Noe gikk galt. Vennligst prøv igjen.");
+      alert(error?.userMessage || "Noe gikk galt. Vennligst prøv igjen.");
     } finally {
       setLoading(false);
     }

@@ -8,6 +8,33 @@
  * Shape: { addresses: [{ id, text, lat, lng }] }
  */
 
+const HEADERS = {
+  Accept: "application/json",
+  // Geonorge asks clients to identify themselves; anonymous runtimes can be throttled.
+  "User-Agent": "pvmap/1.0 (+https://pvmap.vercel.app)",
+};
+
+// One retry on 502/503/504 or a network error: Geonorge's outages are often a few seconds long.
+async function fetchWithRetry(url) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: HEADERS,
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      if (attempt === 0 && [502, 503, 504].includes(res.status)) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      if (attempt > 0) throw err;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  }
+}
+
 export async function GET(req) {
   const { searchParams } = new URL(req.url);
   const query = (searchParams.get("q") || searchParams.get("query") || "").trim();
@@ -20,8 +47,14 @@ export async function GET(req) {
     `&fuzzy=true&treffPerSide=8&utkoordsys=4326`;
 
   try {
-    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    const res = await fetchWithRetry(url);
     if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      console.error(
+        `[search] Geonorge ${res.status} for "${query}"`,
+        res.headers.get("server") ?? "",
+        body.slice(0, 300)
+      );
       return Response.json(
         { error: `Geonorge svarte ${res.status}`, addresses: [] },
         { status: 502 }
@@ -39,7 +72,8 @@ export async function GET(req) {
       }));
 
     return Response.json({ addresses });
-  } catch {
+  } catch (err) {
+    console.error(`[search] Geonorge fetch failed for "${query}":`, err);
     return Response.json(
       { error: "Fikk ikke kontakt med Geonorge", addresses: [] },
       { status: 502 }

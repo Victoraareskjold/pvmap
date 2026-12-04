@@ -19,6 +19,7 @@ export default function AddressSearch({ variant = "hero", autoFocus = false }) {
   const preAdr = searchParams.get("preAdr");
   const aerial = searchParams.get("aerial");
   const embed = searchParams.get("embed");
+  const leads = searchParams.get("leads");
 
   const [query, setQuery] = useState(preAdr || "");
   const [results, setResults] = useState([]);
@@ -90,6 +91,9 @@ export default function AddressSearch({ variant = "hero", autoFocus = false }) {
     // Uten denne mistes flagget når man søker på ny adresse inne i iframen, og
     // skjemaet faller tilbake til offentlig oppførsel midt i dashboard-flyten.
     if (embed) params.set("embed", embed);
+    // Satt av nettsiden (pvwebsites) når den selv lagrer leadet og sender
+    // varselet. Må følge med til /map, der skjemaet leser det.
+    if (leads) params.set("leads", leads);
 
     router.push(`/map?${params.toString()}`);
   };
